@@ -131,3 +131,14 @@ hr { border: 0; border-top: 1px solid #e5e7eb; margin: 20px 0; }
 .tableau th, .tableau td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eef0f4; vertical-align: top; }
 .tableau th { font-size: 12px; color: var(--gris); font-weight: 600; }
 .tableau tr[data-s] { cursor: pointer; }
+
+/* ----- Tests successifs ----- */
+textarea.reponse { display: block; width: 100%; margin: 6px 0 14px; border: 1.5px solid #c7d2fe; border-radius: 10px; padding: 10px 12px;
+  font: inherit; font-size: 16px; background: #f8faff; resize: vertical; }
+textarea.reponse:focus { outline: none; border-color: var(--bleu); background: #fff; }
+.resultat-tete { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.grande-note { font-size: 30px; font-weight: 700; color: var(--bleu); line-height: 1.1; }
+.attente-ligne { display: flex; gap: 14px; align-items: center; }
+.roue.petite { width: 32px; height: 32px; border-width: 4px; margin: 0; flex: none; }
+.etapes { margin: 8px 0 12px; padding-left: 20px; }
+.etapes li { margin-bottom: 4px; }
