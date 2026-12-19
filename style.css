@@ -107,3 +107,27 @@ hr { border: 0; border-top: 1px solid #e5e7eb; margin: 20px 0; }
   main { padding: 0; max-width: none; }
   .doc { padding: 0; }
 }
+
+/* ----- Résultats et mode parent ----- */
+.badges { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; }
+.badge { display: inline-block; border-radius: 10px; padding: 1px 8px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.badge.note { background: var(--bleu-clair); color: var(--bleu); }
+.badge.ok { background: #dcfce7; color: #166534; }
+.badge.moyen { background: var(--ambre-clair); color: #92400e; }
+.badge.ko { background: #fee2e2; color: #991b1b; }
+.carte.enfant { cursor: pointer; }
+.tuiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 10px; }
+.tuile { background: var(--fond); border-radius: 10px; padding: 8px 4px; text-align: center; }
+.tuile b { display: block; font-size: 20px; }
+.tuile span { display: block; font-size: 11px; color: var(--gris); line-height: 1.2; }
+.tuile.alerte-t b { color: #b45309; }
+.point { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; background: #fff; border: 1px solid #e5e7eb;
+  border-left: 4px solid #ef4444; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer; }
+.point.fragile { border-left-color: var(--ambre); }
+.ligne-seance.retard { border-color: #fca5a5; background: #fff7f7; }
+.ligne-seance .badges { margin-top: 4px; }
+.tableau { overflow-x: auto; background: #fff; border-radius: 12px; border: 1px solid #e5e7eb; }
+.tableau table { border-collapse: collapse; width: 100%; font-size: 14px; }
+.tableau th, .tableau td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eef0f4; vertical-align: top; }
+.tableau th { font-size: 12px; color: var(--gris); font-weight: 600; }
+.tableau tr[data-s] { cursor: pointer; }

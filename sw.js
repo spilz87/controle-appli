@@ -1,7 +1,7 @@
 // Met l'appli en cache pour qu'elle s'ouvre même sans réseau.
 // Réseau d'abord pour les fichiers de l'appli (les mises à jour arrivent tout de suite), cache en secours.
-const CACHE = "controle-v1";
-const FICHIERS = ["./", "index.html", "style.css", "app.js", "marked.min.js", "manifest.webmanifest",
+const CACHE = "controle-v2";
+const FICHIERS = ["./", "index.html", "style.css", "app.js", "parent.js", "marked.min.js", "manifest.webmanifest",
   "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {

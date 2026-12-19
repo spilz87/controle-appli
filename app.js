@@ -17,7 +17,9 @@ const DOCS = [
   { cle: "exercices", nom: "Exercices", fichier: "exercices.md", suffixe: "Exercices" },
   { cle: "corrige", nom: "Corrigé", fichier: "corrige.md", suffixe: "Corrigé" },
   { cle: "bilan", nom: "Bilan parent", fichier: "bilan.md", suffixe: "Bilan" },
+  { cle: "correction", nom: "Correction", fichier: "correction.md", suffixe: "Correction" },
 ];
+const ETATS = { acquis: "Acquis", fragile: "Fragile", a_revoir: "À revoir" };
 const POLL_MS = +localStorage.getItem("cc.poll") || 15000; // (réglable pour les tests)
 const POLL_MAX_MS = 45 * 60000;
 const MAX_COTE = 1568; // taille conseillée pour que Claude lise bien sans images inutilement lourdes
@@ -40,7 +42,7 @@ function slug(prenom) {
 const CHEMIN = /^seances\/[a-z0-9-]{1,30}\/[0-9]{8}-[0-9]{6}(-[0-9]{3})?$/;
 function texteLancement(dir, etape) {
   if (!CHEMIN.test(dir)) throw new Error("Chemin de séance invalide : " + dir);
-  if (!["analyse", "documents", "test"].includes(etape)) throw new Error("Étape inconnue");
+  if (!["analyse", "documents", "correction", "test"].includes(etape)) throw new Error("Étape inconnue");
   return `seance=${dir}\netape=${etape}`;
 }
 function dateFr(ts, heure = false) {
@@ -67,7 +69,14 @@ async function sha256(t) {
 
 // ====================================================================== Réglages (stockés sur l'appareil)
 const Reglages = {
-  defaut: { prenom: "", niveau: "6e", repo: "", branche: "main", ghToken: "", mode: "issue", fireUrl: "", fireToken: "", delai: 20, pin: "" },
+  defaut: { profil: "enfant", prenom: "", niveau: "6e", enfants: [], repo: "", branche: "main", ghToken: "", mode: "issue",
+    fireUrl: "", fireToken: "", delai: 20, pin: "" },
+  parent(r = this.get()) { return r.profil === "parent"; },
+  /** Enfants connus : ceux déclarés en mode parent, sinon l'élève de cet appareil. */
+  enfants(r = this.get()) {
+    const l = (r.enfants || []).filter((e) => e.prenom && e.prenom.trim());
+    return r.profil === "parent" && l.length ? l : [{ prenom: r.prenom, niveau: r.niveau }];
+  },
   get() { try { return { ...this.defaut, ...JSON.parse(localStorage.getItem("cc.reglages") || "{}") }; } catch { return { ...this.defaut }; } },
   set(r) { localStorage.setItem("cc.reglages", JSON.stringify(r)); },
   ok(r = this.get()) { return !!(r.repo && r.ghToken && (r.mode === "issue" || (r.fireUrl && r.fireToken))); },
@@ -80,16 +89,20 @@ const DB = {
   open() {
     if (this._db) return Promise.resolve(this._db);
     return new Promise((ok, ko) => {
-      const req = indexedDB.open("controle", 1);
-      req.onupgradeneeded = () => req.result.createObjectStore("seances", { keyPath: "id" });
+      const req = indexedDB.open("controle", 2);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("seances")) db.createObjectStore("seances", { keyPath: "id" });
+        if (!db.objectStoreNames.contains("cache")) db.createObjectStore("cache"); // contenu de fichier par empreinte (sha)
+      };
       req.onsuccess = () => { this._db = req.result; ok(this._db); };
       req.onerror = () => ko(req.error);
     });
   },
-  async tx(mode, fn) {
+  async tx(mode, fn, magasin = "seances") {
     const db = await this.open();
     return new Promise((ok, ko) => {
-      const t = db.transaction("seances", mode); const st = t.objectStore("seances");
+      const t = db.transaction(magasin, mode); const st = t.objectStore(magasin);
       const res = fn(st); t.oncomplete = () => ok(res && res.result); t.onerror = () => ko(t.error);
     });
   },
@@ -97,6 +110,8 @@ const DB = {
   put(s) { return this.tx("readwrite", (st) => st.put(s)); },
   del(id) { return this.tx("readwrite", (s) => s.delete(id)); },
   all() { return this.tx("readonly", (s) => s.getAll()).then((l) => (l || []).sort((a, b) => b.creeLe - a.creeLe)); },
+  cacheGet(sha) { return this.tx("readonly", (s) => s.get(sha), "cache"); },
+  cachePut(sha, texte) { return this.tx("readwrite", (s) => s.put(texte, sha), "cache"); },
 };
 async function majSeance(id, f) {
   const s = await DB.get(id); if (!s) return null;
@@ -175,6 +190,18 @@ class GitHub {
     const { code, texte } = await this.appel("DELETE", this.url(p), { message, sha, branch: this.branche });
     if (code !== 200 && code !== 404) this.echec(code, texte, p);
   }
+  /** Tous les fichiers du dépôt en un appel : [{path, sha}]. */
+  async arbre() {
+    const { code, texte } = await this.appel("GET", `${this.api}/repos/${this.repo}/git/trees/${encodeURIComponent(this.branche)}?recursive=1&t=${Date.now()}`);
+    if (code !== 200) this.echec(code, texte, "arborescence du dépôt");
+    return (JSON.parse(texte).tree || []).filter((x) => x.type === "blob").map((x) => ({ path: x.path, sha: x.sha }));
+  }
+  /** Lit un fichier en passant par le cache local (un fichier d'empreinte donnée ne change jamais). */
+  async lireSha(path, sha) {
+    const c = sha && (await DB.cacheGet(sha)); if (c != null) return c;
+    const t = await this.lire(path); if (t != null && sha) await DB.cachePut(sha, t);
+    return t;
+  }
   async creerIssue(titre, corps) {
     const { code, texte } = await this.appel("POST", `${this.api}/repos/${this.repo}/issues`, { title: titre, body: corps });
     if (code === 410) throw new Error("Les issues sont désactivées sur ce dépôt : active-les (Settings › Features › Issues).");
@@ -220,7 +247,7 @@ const enCours = new Set(); // séances surveillées en ce moment
 async function envoyer(id, theme, consignes) {
   const r = Reglages.get();
   let s = await majSeance(id, (s) => ({ themeSaisi: theme.trim(), consignes: consignes.trim(), statut: "analyse",
-    etape: "analyse", lance: false, erreur: "", erreurDistante: false, dir: s.dir || `seances/${slug(r.prenom)}/${s.id}` }));
+    etape: "analyse", lance: false, erreur: "", erreurDistante: false, dir: s.dir || `seances/${slug(s.prenom || r.prenom)}/${s.id}` }));
   Ecran.aller(`#/seance/${id}`);
   await executer(id, async () => {
     const gh = new GitHub(r);
@@ -229,7 +256,7 @@ async function envoyer(id, theme, consignes) {
       Ecran.progres(id, `Envoi des photos… ${i + 1} / ${s.photos.length}`);
       await gh.ecrireB64(`${s.dir}/${noms[i]}`, await blobB64(s.photos[i].blob), `photo ${s.dir}`);
     }
-    const demande = { version: 1, enfant: slug(r.prenom), niveau: s.niveau, matiere: s.matiere, theme: s.themeSaisi,
+    const demande = { version: 1, enfant: slug(s.prenom || r.prenom), prenom: s.prenom || r.prenom, niveau: s.niveau, matiere: s.matiere, theme: s.themeSaisi,
       consignes: s.consignes, creee_le: new Date().toISOString(),
       photos: s.photos.map((p, i) => ({ fichier: noms[i], type: p.type })) };
     await gh.ecrireTexte(`${s.dir}/demande.json`, JSON.stringify(demande, null, 2), `demande ${s.dir}`);
@@ -259,10 +286,11 @@ async function surveiller(id) {
         return;
       }
       const docs = {};
-      for (const d of DOCS) docs[d.cle] = (await gh.lire(`${s.dir}/${d.fichier}`)) || "";
+      for (const d of DOCS.filter((x) => x.cle !== "correction")) docs[d.cle] = (await gh.lire(`${s.dir}/${d.fichier}`)) || "";
       if (!docs.exercices.trim()) throw new Error("Les exercices sont vides : réessaie.");
+      let resume = null; try { resume = JSON.parse(await gh.lire(`${s.dir}/resume.json`) || "null"); } catch {}
       gh.fermerIssue(s.issue);
-      await majSeance(id, (x) => ({ statut: "termine", docs, theme: st.theme || x.theme })); // l'écran bascule sur les documents
+      await majSeance(id, (x) => ({ statut: "termine", docs, resume, theme: st.theme || x.theme })); // l'écran bascule sur les documents
       return;
     }
     if (s.statut === "analyse" && fichiers.includes("questions.json")) {
@@ -277,14 +305,17 @@ async function surveiller(id) {
     }
     const ecoule = Math.round((Date.now() - (s.lanceLe || debut)) / 1000);
     Ecran.progres(id, `Attente : ${Math.floor(ecoule / 60)}:${pad(ecoule % 60)}`);
-    await sleep(POLL_MS);
-    if (document.hidden) { // iPhone : l'appli en arrière-plan est suspendue ; on reprendra au retour
-      await new Promise((ok) => document.addEventListener("visibilitychange", function f() {
-        if (!document.hidden) { document.removeEventListener("visibilitychange", f); ok(); } }));
-    }
+    await sleep(POLL_MS); await attendreVisible();
   }
   await majSeance(id, () => ({ statut: "erreur", erreurDistante: false,
     erreur: "Toujours pas de réponse de Claude après 45 minutes. Réessaie plus tard : le travail a peut-être seulement pris du retard." }));
+}
+
+/** iPhone : une appli en arrière-plan est suspendue ; on reprend la surveillance au retour. */
+function attendreVisible() {
+  if (!document.hidden) return Promise.resolve();
+  return new Promise((ok) => document.addEventListener("visibilitychange", function f() {
+    if (!document.hidden) { document.removeEventListener("visibilitychange", f); ok(); } }));
 }
 
 /** Exécute une étape en gérant erreurs et doublons. */
@@ -322,10 +353,122 @@ async function reessayer(id) {
 /** Reprend la surveillance des séances en cours (appli rouverte : Claude a continué). */
 async function reprendre(id) {
   const s = await DB.get(id);
+  if (s && s.correction && s.correction.statut === "attente" && s.correction.lance && !enCours.has("corr-" + id))
+    executerCorrection(id, () => surveillerCorrection(id));
   if (s && ["analyse", "generation"].includes(s.statut) && !enCours.has(id)) {
     if (s.lance) executer(id, () => surveiller(id));
     else await majSeance(id, () => ({ statut: "erreur", erreur: "L'envoi a été interrompu (appli fermée ?)." }));
   }
+}
+
+// ====================================================================== Correction par Claude et auto-évaluation
+const majCorr = (id, f) => majSeance(id, (x) => ({ correction: { ...(x.correction || {}), ...f(x.correction || {}) } }));
+
+async function executerCorrection(id, fn) {
+  const cle = "corr-" + id; if (enCours.has(cle)) return;
+  enCours.add(cle);
+  try { await fn(); }
+  catch (e) { await majCorr(id, () => ({ statut: "erreur", erreur: e.message || String(e) })); }
+  finally { enCours.delete(cle); }
+}
+
+/** Envoie les photos de la copie de l'élève puis lance l'étape « correction ». */
+function envoyerCorrection(id, type, note) {
+  return executerCorrection(id, async () => {
+    await majCorr(id, () => ({ statut: "envoi", type, note, lance: false, erreur: "", erreurDistante: false }));
+    const s = await DB.get(id); const gh = new GitHub(Reglages.get());
+    const noms = (s.copie || []).map((_, i) => `photo_${i + 1}.jpg`);
+    for (let i = 0; i < noms.length; i++) {
+      Ecran.progres(id, `Envoi des photos… ${i + 1} / ${noms.length}`);
+      await gh.ecrireB64(`${s.dir}/correction/${noms[i]}`, await blobB64(s.copie[i].blob), `correction ${s.dir}`);
+    }
+    await gh.ecrireTexte(`${s.dir}/correction/demande.json`, JSON.stringify({ type, note: note || "", photos: noms,
+      envoyee_le: new Date().toISOString() }, null, 2), `correction ${s.dir}`);
+    await gh.supprimer(`${s.dir}/statut_correction.json`, `nouvelle correction ${s.dir}`); // sinon l'ancien résultat serait repris
+    await lancerCorrection(id);
+  });
+}
+
+async function lancerCorrection(id) {
+  const s = await DB.get(id);
+  Ecran.progres(id, "Lancement de Claude…");
+  const l = await lancerClaude(Reglages.get(), s.dir, "correction");
+  await majCorr(id, () => ({ statut: "attente", lance: true, issue: l.issue || 0, lien: l.lien || "", lanceLe: Date.now(), erreurDistante: false }));
+  await surveillerCorrection(id);
+}
+
+async function surveillerCorrection(id) {
+  const debut = Date.now();
+  while (Date.now() - debut < POLL_MAX_MS) {
+    const s = await DB.get(id); if (!s) return;
+    const gh = new GitHub(Reglages.get());
+    if ((await gh.lister(s.dir)).includes("statut_correction.json")) {
+      let st = {}; try { st = JSON.parse(await gh.lire(`${s.dir}/statut_correction.json`) || "{}"); } catch {}
+      if (st.etat !== "termine") {
+        await majCorr(id, () => ({ statut: "erreur", erreur: st.message || "Claude n'a pas pu corriger.", erreurDistante: true })); return;
+      }
+      const md = (await gh.lire(`${s.dir}/correction.md`)) || "";
+      let resultat = null; try { resultat = JSON.parse(await gh.lire(`${s.dir}/resultat.json`) || "null"); } catch {}
+      gh.fermerIssue(s.correction.issue);
+      await majSeance(id, (x) => ({ docs: { ...x.docs, correction: md }, resultat, copie: [],
+        correction: { ...x.correction, statut: "termine" } }));
+      return;
+    }
+    const e = Math.round((Date.now() - (s.correction.lanceLe || debut)) / 1000);
+    Ecran.progres(id, `Attente : ${Math.floor(e / 60)}:${pad(e % 60)}`);
+    await sleep(POLL_MS); await attendreVisible();
+  }
+  await majCorr(id, () => ({ statut: "erreur", erreurDistante: false, erreur: "Pas de réponse de Claude après 45 minutes. Réessaie plus tard." }));
+}
+
+async function reessayerCorrection(id) {
+  const s = await DB.get(id); const c = s.correction || {};
+  if (!c.lance) return envoyerCorrection(id, c.type, c.note);
+  await majCorr(id, () => ({ statut: "attente", erreur: "" }));
+  executerCorrection(id, async () => {
+    if (c.erreurDistante) {
+      await new GitHub(Reglages.get()).supprimer(`${s.dir}/statut_correction.json`, `nouvel essai ${s.dir}`);
+      await lancerCorrection(id);
+    } else await surveillerCorrection(id);
+  });
+}
+
+/** Auto-évaluation de l'élève, notion par notion (enregistrée aussi dans le dépôt pour le parent). */
+function autoEvaluer(id) {
+  return DB.get(id).then((s) => {
+    const notions = (s.resume && Array.isArray(s.resume.notions) && s.resume.notions.length) ? s.resume.notions : ["L'ensemble de la leçon"];
+    const avant = Object.fromEntries(((s.autoeval && s.autoeval.notions) || []).map((n) => [n.notion, n.etat]));
+    modal(`<h3>Mon résultat</h3><p class="petit">Après avoir comparé avec le corrigé, indique pour chaque notion où tu en es.</p>
+      ${notions.map((n, i) => `<div class="carte" style="padding:10px"><b>${esc(n)}</b>
+        <div class="segment" data-n="${i}" style="margin-top:8px">${Object.entries(ETATS).map(([k, v]) =>
+          `<button data-e="${k}" class="${(avant[n] || "") === k ? "actif" : ""}">${v}</button>`).join("")}</div></div>`).join("")}
+      <label class="champ"><span>Ma note (facultatif, ex. 15/20)</span><input id="note" value="${esc((s.autoeval && s.autoeval.note) || "")}" autocomplete="off"></label>
+      <p class="msg erreur-txt" id="err"></p>
+      <div class="actions"><button class="btn sec" id="annuler">Annuler</button><button class="btn" id="ok">Enregistrer</button></div>`,
+    (m, fermer) => {
+      $$(".segment", m).forEach((g) => $$("button", g).forEach((b) => (b.onclick = () => $$("button", g).forEach((x) => x.classList.toggle("actif", x === b)))));
+      $("#annuler", m).onclick = fermer;
+      $("#ok", m).onclick = async () => {
+        const res = notions.map((n, i) => ({ notion: n, etat: $(`[data-n="${i}"] .actif`, m)?.dataset.e }));
+        if (res.some((x) => !x.etat)) { $("#err", m).textContent = "Choisis une réponse pour chaque notion."; return; }
+        const d = new Date();
+        const autoeval = { source: "eleve", date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, note: $("#note", m).value.trim(), notions: res };
+        $("#ok", m).disabled = true; $("#err", m).textContent = "";
+        try {
+          await new GitHub(Reglages.get()).ecrireTexte(`${s.dir}/autoeval.json`, JSON.stringify(autoeval, null, 2), `autoeval ${s.dir}`);
+          fermer(); await majSeance(id, () => ({ autoeval })); Ecran.afficher();
+        } catch (e) { $("#err", m).textContent = "Pas enregistré : " + e.message; $("#ok", m).disabled = false; }
+      };
+    });
+  });
+}
+
+/** Petit résumé du résultat d'une séance (badges), partagé avec le tableau de bord parent. */
+function badgesResultat(res) {
+  if (!res || !Array.isArray(res.notions)) return "";
+  const n = (e) => res.notions.filter((x) => x.etat === e).length;
+  return `<span class="badges">${res.note ? `<span class="badge note">${esc(res.note)}</span>` : ""}
+    ${n("acquis") ? `<span class="badge ok">${n("acquis")} acquis</span>` : ""}${n("fragile") ? `<span class="badge moyen">${n("fragile")} fragile${n("fragile") > 1 ? "s" : ""}</span>` : ""}${n("a_revoir") ? `<span class="badge ko">${n("a_revoir")} à revoir</span>` : ""}</span>`;
 }
 
 // ====================================================================== Photos
@@ -417,14 +560,19 @@ const Ecran = {
     // Réafficher l'écran de la séance quand son état change (sauf pendant la saisie des réponses)
     const h = location.hash;
     if (h.startsWith("#/seance/") && !(s.statut === "questions" && $("#questions"))) this.afficher();
-    if (h.startsWith("#/photos/")) this.afficher();
+    if (h.startsWith("#/photos/") || h.startsWith("#/correction/")) this.afficher();
   },
   async afficher() {
     clearInterval(this.minuterie); this.seanceId = null; $("#modal-root").innerHTML = "";
-    const [, ecran, id, extra] = (location.hash || "#/").split("/");
+    const [, ecran, id, extra, extra2] = (location.hash || "#/").split("/");
     const app = $("#app");
     try {
       if (ecran === "photos") return await ecranPhotos(app, id);
+      if (ecran === "correction") return await ecranCorrection(app, id);
+      if (ecran === "matieres") return await ecranAccueil(app, true);
+      if (ecran === "enfant") return await ecranEnfant(app, decodeURIComponent(id));
+      if (ecran === "distant") return await ecranDistant(app, id, extra, +extra2 || 0);
+      if (ecran === "parent" || (!ecran && Reglages.parent())) return await ecranParent(app);
       if (ecran === "seance") return await ecranSeance(app, id);
       if (ecran === "docs") return await ecranDocs(app, id, +extra || 0);
       if (ecran === "reglages") return await ecranReglages(app);
@@ -444,26 +592,38 @@ function brancherRetour(root) {
 }
 
 // ---------- Accueil
-async function ecranAccueil(app) {
+async function ecranAccueil(app, depuisParent = false) {
   const r = Reglages.get(); const seances = await DB.all();
+  const parent = Reglages.parent(r);
   const etat = { termine: "", erreur: "⚠️ erreur", photos: "photos non envoyées", questions: "questions en attente" };
-  app.innerHTML = barre("Contrôle des connaissances", { retour: null, bleue: true,
+  app.innerHTML = barre(parent ? "Nouvelle séance" : "Contrôle des connaissances", { retour: parent ? "#/parent" : null, bleue: !parent,
     actions: `<button class="icone" id="reglages" aria-label="Réglages">⚙️</button>` }) + `<main>
     ${Reglages.ok(r) ? "" : `<div class="alerte" id="config">⚠️ Demande à un parent de terminer les réglages (dépôt GitHub) avant de commencer.</div>`}
-    <h2>Choisis la matière (${esc(r.niveau)})</h2>
+    <h2>Choisis la matière${parent ? "" : ` (${esc(r.niveau)})`}</h2>
     <div class="grille">${MATIERES.map(([n, e]) => `<button class="matiere" data-m="${esc(n)}"><span class="emoji">${e}</span><span class="nom">${esc(n)}</span></button>`).join("")}</div>
     ${seances.length ? `<h2>Séances précédentes</h2>` + seances.map((s) => `
       <div class="ligne-seance" data-id="${s.id}"><span style="font-size:24px">${emoji(s.matiere)}</span>
         <div class="t"><b>${esc([s.matiere, s.theme || s.themeSaisi].filter(Boolean).join(" – "))}</b>
-        <span class="petit">${dateFr(s.creeLe, true)} · ${esc(s.niveau)}${etat[s.statut] === undefined ? " · en cours" : etat[s.statut] ? " · " + etat[s.statut] : ""}</span></div>
+        <span class="petit">${dateFr(s.creeLe, true)} · ${parent && s.prenom ? esc(s.prenom) + " · " : ""}${esc(s.niveau)}${etat[s.statut] === undefined ? " · en cours" : etat[s.statut] ? " · " + etat[s.statut] : ""}</span></div>
         <button class="icone" data-suppr="${s.id}" aria-label="Supprimer">🗑️</button></div>`).join("") : ""}
   </main>`;
+  brancherRetour(app);
   $("#reglages").onclick = () => Ecran.aller("#/reglages");
   $("#config")?.addEventListener("click", () => Ecran.aller("#/reglages"));
-  $$(".matiere").forEach((b) => (b.onclick = async () => {
+  const creer = async (matiere, enfant) => {
     const id = nouvelId();
-    await DB.put({ id, creeLe: Date.now(), matiere: b.dataset.m, niveau: r.niveau, photos: [], statut: "photos", etape: "analyse" });
+    await DB.put({ id, creeLe: Date.now(), matiere, prenom: enfant.prenom, niveau: enfant.niveau, photos: [], statut: "photos", etape: "analyse" });
     Ecran.aller(`#/photos/${id}`);
+  };
+  $$(".matiere").forEach((b) => (b.onclick = () => {
+    const enfants = Reglages.enfants(r);
+    if (enfants.length < 2) return creer(b.dataset.m, enfants[0]);
+    modal(`<h3>Pour qui ?</h3><p class="petit">${esc(b.dataset.m)}</p><div class="puces">${enfants.map((e, i) =>
+      `<button class="puce" data-i="${i}">${esc(e.prenom)} (${esc(e.niveau)})</button>`).join("")}</div>
+      <div class="actions"><button class="btn sec" id="annuler">Annuler</button></div>`, (m, fermer) => {
+      $("#annuler", m).onclick = fermer;
+      $$("[data-i]", m).forEach((x) => (x.onclick = () => { fermer(); creer(b.dataset.m, enfants[+x.dataset.i]); }));
+    });
   }));
   $$(".ligne-seance").forEach((l) => (l.onclick = async (e) => {
     if (e.target.closest("[data-suppr]")) return;
@@ -533,6 +693,7 @@ async function ecranSeance(app, id) {
   Ecran.seanceId = id;
   const titre = `${emoji(s.matiere)} ${esc(s.theme || s.matiere)}`;
   let corps;
+  void titre;
   if (s.statut === "questions") {
     corps = `<div id="questions"><h2 style="font-size:20px;color:inherit">Claude a quelques questions</h2>
       ${s.hypotheses ? `<div class="carte" style="background:var(--bleu-clair);border:0">${esc(s.hypotheses)}</div>` : ""}
@@ -614,6 +775,18 @@ async function ecranDocs(app, id, onglet) {
       const reste = Math.max(0, Math.round((ouvertLe - Date.now()) / 1000)); c.textContent = `${Math.floor(reste / 60)}:${pad(reste % 60)}`; }, 1000);
   } else {
     contenu.innerHTML = rendreDoc(s.docs[d.cle], `${d.nom} – ${[s.matiere, s.theme].filter(Boolean).join(" – ")}`, `${s.niveau} · ${dateFr(s.creeLe)}`);
+    if (d.cle === "corrige" || d.cle === "correction") {
+      const c = s2.correction || {};
+      contenu.insertAdjacentHTML("beforeend", `<div class="carte pas-imprime" style="margin-top:16px">
+        <h2 style="margin-top:0">Et maintenant ?</h2>
+        ${s2.resultat ? `<p><b>Correction de Claude</b> ${badgesResultat(s2.resultat)}</p>` : ""}
+        ${s2.autoeval ? `<p><b>Mon auto-évaluation</b> ${badgesResultat(s2.autoeval)}</p>` : ""}
+        <div class="rangee"><button class="btn" id="mon-resultat">${s2.autoeval ? "Modifier mon résultat" : "Mon résultat"}</button>
+        <button class="btn ambre" id="faire-corriger">${["envoi", "attente"].includes(c.statut) ? "Correction en cours…" : s2.resultat ? "Nouvelle correction" : "Faire corriger par Claude"}</button></div>
+        <p class="petit">Photographie ta copie (exercices ou interro en classe) : Claude t'explique tes erreurs et prépare des exercices de rattrapage.</p></div>`);
+      $("#mon-resultat").onclick = () => autoEvaluer(id);
+      $("#faire-corriger").onclick = () => { if (s2.resultat && !["envoi", "attente"].includes(c.statut)) sessionStorage.setItem("cc.nouvelle-corr", "1"); Ecran.aller(`#/correction/${id}`); };
+    }
   }
   $("#partager").onclick = async () => {
     const css = await fetch("style.css").then((x) => x.text()).catch(() => "");
@@ -632,6 +805,60 @@ async function ecranDocs(app, id, onglet) {
   };
 }
 
+// ---------- Correction : photos de la copie
+async function ecranCorrection(app, id) {
+  const s = await DB.get(id); if (!s) return Ecran.aller("#/", true);
+  Ecran.seanceId = id;
+  const c = s.correction || {};
+  const retour = `#/docs/${id}/${DOCS.filter((d) => (s.docs[d.cle] || "").trim()).findIndex((d) => d.cle === "corrige")}`;
+  if (c.statut === "termine" && s.docs.correction && !sessionStorage.getItem("cc.nouvelle-corr")) {
+    const i = DOCS.filter((d) => (s.docs[d.cle] || "").trim()).findIndex((d) => d.cle === "correction");
+    return Ecran.aller(`#/docs/${id}/${i}`, true);
+  }
+  let corps;
+  if (["envoi", "attente"].includes(c.statut)) {
+    corps = `<div class="attente"><div class="roue"></div><h2 style="color:inherit">${c.statut === "envoi" ? "Envoi de ta copie…" : "Claude corrige ta copie…"}</h2>
+      <p>Cela prend souvent 3 à 8 minutes.</p><p class="petit" id="progres"></p>
+      ${c.lance ? `<p class="petit">Tu peux fermer l'appli : la correction t'attendra ici.</p>` : ""}</div>`;
+  } else if (c.statut === "erreur") {
+    corps = `<div class="attente"><div style="font-size:48px">😕</div><p class="msg">${esc(c.erreur)}</p>
+      <button class="btn" id="reessayer">Réessayer</button><p><button class="btn sec" data-retour="${retour}">Retour</button></p></div>`;
+  } else {
+    const type = sessionStorage.getItem("cc.corr-type") || "exercices";
+    const copie = s.copie || []; const urls = copie.map((p) => URL.createObjectURL(p.blob));
+    corps = `<h2 style="color:inherit;font-size:20px">Faire corriger par Claude</h2>
+      <div class="segment" id="type"><button data-t="exercices" class="${type === "exercices" ? "actif" : ""}">Exercices de l'appli</button>
+        <button data-t="interro" class="${type === "interro" ? "actif" : ""}">Interro en classe</button></div>
+      <p class="petit">${type === "interro" ? "Photographie le sujet et ta copie corrigée par le professeur." : "Photographie toutes les pages où tu as répondu aux exercices."}</p>
+      <div class="gros-boutons">
+        <label><span>📷</span>Prendre une photo<input type="file" accept="image/*" capture="environment" id="camera"></label>
+        <label class="sec"><span>🖼️</span>Depuis la galerie<input type="file" accept="image/*" multiple id="galerie"></label></div>
+      <div class="photos">${copie.map((p, i) => `<div class="photo"><img src="${urls[i]}" alt="Copie ${i + 1}"><button class="x" data-i="${i}" aria-label="Retirer">×</button></div>`).join("")}</div>
+      <label class="champ"><span>Ma note si je l'ai (facultatif, ex. 14/20)</span><input id="note" autocomplete="off" value="${esc(c.note || "")}"></label>
+      <p class="petit" id="ajout"></p>
+      <button class="btn large ambre" id="envoyer" ${copie.length ? "" : "disabled"}>Envoyer ma copie à Claude (${copie.length})</button>`;
+  }
+  app.innerHTML = barre(`${emoji(s.matiere)} Correction`, { retour }) + `<main>${corps}</main>`;
+  brancherRetour(app);
+  sessionStorage.removeItem("cc.nouvelle-corr");
+  $("#reessayer")?.addEventListener("click", () => reessayerCorrection(id));
+  $$("#type button").forEach((b) => (b.onclick = () => { sessionStorage.setItem("cc.corr-type", b.dataset.t); sessionStorage.setItem("cc.nouvelle-corr", "1"); Ecran.afficher(); }));
+  const ajouter = async (fichiers) => {
+    if (!fichiers.length) return;
+    $("#ajout").textContent = "Préparation des photos…"; sessionStorage.setItem("cc.nouvelle-corr", "1");
+    const n = []; for (const f of fichiers) { try { n.push({ blob: await preparerPhoto(f) }); } catch {} }
+    await majSeance(id, (x) => ({ copie: [...(x.copie || []), ...n] }));
+  };
+  $("#camera")?.addEventListener("change", (e) => ajouter([...e.target.files]));
+  $("#galerie")?.addEventListener("change", (e) => ajouter([...e.target.files]));
+  $$(".x").forEach((b) => (b.onclick = () => { sessionStorage.setItem("cc.nouvelle-corr", "1"); majSeance(id, (x) => ({ copie: x.copie.filter((_, i) => i !== +b.dataset.i) })); }));
+  $("#envoyer")?.addEventListener("click", () => {
+    const type = sessionStorage.getItem("cc.corr-type") || "exercices";
+    envoyerCorrection(id, type, $("#note").value.trim());
+  });
+  reprendre(id);
+}
+
 // ---------- Réglages
 async function ecranReglages(app) {
   let r = Reglages.get();
@@ -639,10 +866,26 @@ async function ecranReglages(app) {
   const champ = (id, label, val, attrs = "") => `<label class="champ"><span>${label}</span><input id="${id}" value="${esc(val)}" autocomplete="off" ${attrs}></label>`;
   const secret = (id, label, val) => `<label class="champ"><span>${label}${val ? ` — enregistré : ${esc(masque(val))}` : ""}</span>
     <input id="${id}" type="password" autocomplete="off" placeholder="${val ? "Laisser vide pour garder l'actuel" : ""}"></label>`;
+  const ligneEnfant = (e = { prenom: "", niveau: "6e" }) => `<div class="rangee ligne-enfant" style="margin-bottom:8px">
+    <input class="e-prenom" value="${esc(e.prenom)}" placeholder="Prénom" autocomplete="off" style="flex:1;min-width:0;border:1px solid var(--bord);border-radius:10px;padding:10px">
+    <select class="e-niveau" style="border:1px solid var(--bord);border-radius:10px;padding:10px;background:#fff">${NIVEAUX.map((n) => `<option ${n === e.niveau ? "selected" : ""}>${n}</option>`).join("")}</select>
+    <button class="icone e-suppr" aria-label="Retirer">✕</button></div>`;
   app.innerHTML = barre("Réglages", { retour: "#/" }) + `<main>
-    <h2>Élève</h2>
-    ${champ("prenom", "Prénom", r.prenom)}<p class="petit" id="dossier"></p>
-    <div class="segment" id="niveau">${NIVEAUX.map((n) => `<button data-n="${n}" class="${n === r.niveau ? "actif" : ""}">${n}</button>`).join("")}</div>
+    <h2>Cet appareil</h2>
+    <div class="segment" id="profil"><button data-p="enfant" class="${r.profil !== "parent" ? "actif" : ""}">Téléphone d'un enfant</button>
+      <button data-p="parent" class="${r.profil === "parent" ? "actif" : ""}">Téléphone parent</button></div>
+    <p class="petit">Le mode parent ajoute le tableau de bord de chaque enfant et permet de lancer une séance pour l'un d'eux.</p>
+    <div id="bloc-enfant" style="${r.profil === "parent" ? "display:none" : ""}">
+      <h2>Élève</h2>
+      ${champ("prenom", "Prénom", r.prenom)}<p class="petit" id="dossier"></p>
+      <div class="segment" id="niveau">${NIVEAUX.map((n) => `<button data-n="${n}" class="${n === r.niveau ? "actif" : ""}">${n}</button>`).join("")}</div>
+    </div>
+    <div id="bloc-parent" style="${r.profil === "parent" ? "" : "display:none"}">
+      <h2>Enfants</h2>
+      <p class="petit">Même prénom que sur leur téléphone (il donne leur dossier dans le dépôt).</p>
+      <div id="liste-enfants">${(r.enfants && r.enfants.length ? r.enfants : [{ prenom: "", niveau: "6e" }]).map(ligneEnfant).join("")}</div>
+      <button class="btn sec" id="ajout-enfant">+ Ajouter un enfant</button>
+    </div>
     <h2>Dépôt GitHub (boîte aux lettres)</h2>
     ${champ("repo", "Dépôt (propriétaire/nom)", r.repo, 'placeholder="pierre-henri/controle-donnees" autocapitalize="off"')}
     ${champ("branche", "Branche", r.branche, 'autocapitalize="off"')}
@@ -668,19 +911,28 @@ async function ecranReglages(app) {
     <p class="petit">Elles sont dans le dépôt (INSTRUCTIONS.md) : les modifier ici les change pour tous les appareils.</p>
     <div id="bloc-instr"><button class="btn sec" id="charger">Charger les instructions</button></div><p class="msg" id="msg-instr"></p>
     <h2>Configurer un autre appareil</h2>
-    <p class="petit">Copie un lien qui contient tous ces réglages (jetons compris) : ouvre-le sur l'autre téléphone, puis change le prénom.
+    <p class="petit">Copie un lien qui contient la connexion au dépôt (jetons compris) : ouvre-le sur le téléphone de l'enfant, puis saisis son prénom et son niveau.
       Ne l'envoie que par un moyen sûr et efface le message ensuite.</p>
     <button class="btn sec" id="lien">Copier le lien de configuration</button><p class="msg" id="msg-lien"></p>
     <hr><button class="btn large" id="enregistrer">Enregistrer</button>
-    <p class="petit" style="text-align:center">Version web 1.0</p></main>`;
+    <p class="petit" style="text-align:center">Version web 1.1</p></main>`;
   brancherRetour(app);
   let niveau = r.niveau;
   const majDossier = () => ($("#dossier").textContent = `Dossier dans le dépôt : seances/${slug($("#prenom").value)}/`);
   majDossier(); $("#prenom").oninput = majDossier;
+  let profil = r.profil === "parent" ? "parent" : "enfant";
+  $$("#profil button").forEach((b) => (b.onclick = () => {
+    profil = b.dataset.p; $$("#profil button").forEach((x) => x.classList.toggle("actif", x === b));
+    $("#bloc-enfant").style.display = profil === "parent" ? "none" : ""; $("#bloc-parent").style.display = profil === "parent" ? "" : "none";
+  }));
+  const brancherEnfants = () => $$(".e-suppr").forEach((b) => (b.onclick = () => b.closest(".ligne-enfant").remove()));
+  brancherEnfants();
+  $("#ajout-enfant").onclick = () => { $("#liste-enfants").insertAdjacentHTML("beforeend", ligneEnfant()); brancherEnfants(); };
   $$("#niveau button").forEach((b) => (b.onclick = () => { niveau = b.dataset.n; $$("#niveau button").forEach((x) => x.classList.toggle("actif", x === b)); }));
   $("#mode").onchange = (e) => ($("#bloc-fire").style.display = e.target.value === "fire" ? "" : "none");
   const lire = async () => {
-    const n = { ...Reglages.get(), prenom: $("#prenom").value.trim(), niveau, repo: $("#repo").value.trim().replace(/^https:\/\/github\.com\//, "").replace(/\/+$/, ""),
+    const enfants = $$(".ligne-enfant").map((l) => ({ prenom: $(".e-prenom", l).value.trim(), niveau: $(".e-niveau", l).value })).filter((e) => e.prenom);
+    const n = { ...Reglages.get(), profil, enfants, prenom: $("#prenom").value.trim(), niveau, repo: $("#repo").value.trim().replace(/^https:\/\/github\.com\//, "").replace(/\/+$/, ""),
       branche: $("#branche").value.trim() || "main", mode: $("#mode").value, fireUrl: $("#fireUrl").value.trim(),
       delai: Math.max(0, Math.min(240, parseInt($("#delai").value, 10) || 0)) };
     if ($("#ghToken").value.trim()) n.ghToken = $("#ghToken").value.trim();
@@ -733,12 +985,13 @@ async function ecranReglages(app) {
     } catch (e) { m.textContent = "❌ " + e.message; }
   };
   $("#lien").onclick = async () => {
-    const n = await lire(); const { pin, ...partage } = n;
+    const n = await lire(); const { pin, ...reste } = n;
+    const partage = { ...reste, profil: "enfant", enfants: [], prenom: "" }; // un téléphone d'enfant : prénom à saisir là-bas
     const lien = `${location.origin}${location.pathname}#config=${btoa(unescape(encodeURIComponent(JSON.stringify(partage))))}`;
     try { await navigator.clipboard.writeText(lien); $("#msg-lien").textContent = "✅ Lien copié (le PIN n'y est pas)."; }
     catch { $("#msg-lien").textContent = lien; }
   };
-  $("#enregistrer").onclick = async () => { await lire(); Ecran.aller("#/"); };
+  $("#enregistrer").onclick = async () => { await lire(); Parent.donnees = null; Ecran.aller("#/"); };
 }
 
 // ====================================================================== Démarrage
