@@ -189,6 +189,17 @@ class GitHub {
     const { code, texte } = await this.appel("DELETE", this.url(p), { message, sha, branch: this.branche });
     if (code !== 200 && code !== 404) this.echec(code, texte, p);
   }
+  /** Lit un fichier binaire (PDF) : renvoie un Blob, ou null s'il n'existe pas. */
+  async lireBlob(p, type = "application/octet-stream") {
+    let r;
+    try {
+      r = await fetch(`${this.url(p)}?ref=${this.branche}&t=${Date.now()}`, { cache: "no-store", headers: {
+        Authorization: "Bearer " + this.token, Accept: "application/vnd.github.raw+json", "X-GitHub-Api-Version": "2022-11-28" } });
+    } catch { throw new Error("Connexion à GitHub impossible (réseau ?)."); }
+    if (r.status === 404) return null;
+    if (r.status !== 200) this.echec(r.status, await r.text(), p);
+    return new Blob([await r.arrayBuffer()], { type });
+  }
   /** Tous les fichiers du dépôt en un appel : [{path, sha}]. */
   async arbre() {
     const { code, texte } = await this.appel("GET", `${this.api}/repos/${this.repo}/git/trees/${encodeURIComponent(this.branche)}?recursive=1&t=${Date.now()}`);
@@ -886,8 +897,87 @@ async function ecranDocs(app, id, onglet) {
   $("#pdf").onclick = () => imprimer(s, d, titre, sous);
 }
 
-/** Impression : la version papier du document (lignes pointillées pour répondre), jamais les champs de saisie. */
+/** Bouton 🖨️ côté enfant : imprimer ici, ou envoyer le PDF au parent qui l'imprimera. */
 function imprimer(s, d, titre, sous) {
+  const r = Reglages.get();
+  if (Reglages.parent(r) || !Reglages.ok(r)) return imprimerIci(s, d, titre, sous);
+  modal(`<h3>Imprimer</h3><p class="petit">Pas d'imprimante qui marche sur ce téléphone ? Envoie le document à papa : il le recevra en PDF dans son appli.</p>
+    <div class="actions" style="flex-direction:column;align-items:stretch">
+      <button class="btn" id="a-papa">📨 Envoyer à imprimer à papa</button>
+      <button class="btn sec" id="ici">🖨️ Imprimer ou enregistrer en PDF ici</button>
+      <button class="btn sec" id="annuler">Annuler</button></div>`, (m, fermer) => {
+    $("#annuler", m).onclick = fermer;
+    $("#ici", m).onclick = () => { fermer(); imprimerIci(s, d, titre, sous); };
+    $("#a-papa", m).onclick = async () => {
+      const b = $("#a-papa", m); b.disabled = true; $("#ici", m).disabled = true;
+      try {
+        b.textContent = "Préparation du PDF…";
+        const pdf = await fairePdf(rendreDoc(d.md, titre, sous));
+        b.textContent = "Envoi…";
+        const enfant = slug(s.prenom || r.prenom);
+        const chemin = `impressions/${enfant}/${nouvelId()}_${nomFichier(s, d)}.pdf`;
+        await new GitHub(r).ecrireB64(chemin, await blobB64(pdf), `impression ${chemin}`);
+        m.innerHTML = `<h3>📨 C'est envoyé !</h3><p>Papa le verra dans son appli, rubrique « À imprimer ».</p><div class="actions"><button class="btn" id="ok">OK</button></div>`;
+        $("#ok", m).onclick = fermer;
+      } catch (e) {
+        b.disabled = false; $("#ici", m).disabled = false; b.textContent = "📨 Réessayer l'envoi";
+        m.insertAdjacentHTML("beforeend", `<p class="msg erreur-txt">${esc(e.message || String(e))}</p>`);
+      }
+    };
+  });
+}
+
+function chargerScript(src) {
+  return new Promise((ok, ko) => {
+    if (document.querySelector(`script[data-src="${src}"]`)) return ok();
+    const el = document.createElement("script"); el.src = src; el.dataset.src = src;
+    el.onload = () => ok(); el.onerror = () => ko(new Error("Chargement impossible : " + src)); document.head.appendChild(el);
+  });
+}
+
+/** Fabrique un PDF A4 à partir du document mis en page (coupures de page entre deux blocs, jamais au milieu d'une ligne). */
+async function fairePdf(html) {
+  await chargerScript("vendor/html2canvas.min.js?v=1.4"); await chargerScript("vendor/jspdf.umd.min.js?v=1.4");
+  const LARGEUR = 760; // px CSS ≈ 180 mm utiles
+  const boite = document.createElement("div");
+  boite.className = "zone-pdf";
+  boite.style.cssText = `position:fixed;left:-20000px;top:0;width:${LARGEUR}px;background:#fff;`;
+  boite.innerHTML = html; document.body.appendChild(boite);
+  try {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const echelle = 2;
+    const canvas = await window.html2canvas(boite, { scale: echelle, backgroundColor: "#fff", logging: false, windowWidth: LARGEUR });
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ unit: "mm", format: "a4", compress: true });
+    const marge = 12, largeurMm = 210 - 2 * marge, hauteurMm = 297 - 2 * marge;
+    const pxParMm = canvas.width / largeurMm; const hauteurPage = Math.floor(hauteurMm * pxParMm);
+    // Points de coupure possibles : bas de chaque bloc (paragraphe, titre, ligne de tableau, élément de liste, figure)
+    const haut = boite.getBoundingClientRect().top;
+    // (jamais juste après un titre, ni avant une ligne « Notion testée » ou les lignes de réponse d'une question)
+    const titre = (el) => el && (/^H[1-6]$/.test(el.tagName) || /^\s*notion testée/i.test(el.textContent || ""));
+    const coupures = [...boite.querySelectorAll(".doc > *, .doc li, .doc tr, .doc header")]
+      .filter((el) => !titre(el) && !titre(el.nextElementSibling) && !(el.nextElementSibling && el.nextElementSibling.classList.contains("espace")))
+      .map((el) => Math.round((el.getBoundingClientRect().bottom - haut) * echelle)).filter((y) => y > 0).sort((a, b) => a - b);
+    let y = 0; let premiere = true;
+    while (y < canvas.height - 2) {
+      let fin = Math.min(y + hauteurPage, canvas.height);
+      if (fin < canvas.height) {
+        const c = coupures.filter((v) => v > y + hauteurPage * 0.5 && v <= fin).pop();
+        if (c) fin = c;
+      }
+      const tranche = document.createElement("canvas"); tranche.width = canvas.width; tranche.height = fin - y;
+      const ctx = tranche.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, tranche.width, tranche.height);
+      ctx.drawImage(canvas, 0, y, canvas.width, fin - y, 0, 0, canvas.width, fin - y);
+      if (!premiere) doc.addPage();
+      doc.addImage(tranche.toDataURL("image/jpeg", 0.85), "JPEG", marge, marge, largeurMm, (fin - y) / pxParMm);
+      premiere = false; y = fin;
+    }
+    return doc.output("blob");
+  } finally { boite.remove(); }
+}
+
+/** Impression : la version papier du document (lignes pointillées pour répondre), jamais les champs de saisie. */
+function imprimerIci(s, d, titre, sous) {
   const zone = $("#contenu"); const avant = zone.innerHTML;
   if (d.genre === "test") zone.innerHTML = rendreDoc(d.md, titre, sous);
   const ancien = document.title; document.title = nomFichier(s, d);
@@ -1076,7 +1166,7 @@ async function ecranReglages(app) {
       Ne l'envoie que par un moyen sûr et efface le message ensuite.</p>
     <button class="btn sec" id="lien">Copier le lien de configuration</button><p class="msg" id="msg-lien"></p>
     <hr><button class="btn large" id="enregistrer">Enregistrer</button>
-    <p class="petit" style="text-align:center">Version web 1.3</p></main>`;
+    <p class="petit" style="text-align:center">Version web 1.4</p></main>`;
   brancherRetour(app);
   let niveau = r.niveau;
   const majDossier = () => ($("#dossier").textContent = `Dossier dans le dépôt : seances/${slug($("#prenom").value)}/`);
@@ -1177,6 +1267,11 @@ const Parent = {
         parSeance.get(cle).fichiers[m[3]] = f.sha;
       }
       const seances = [...parSeance.values()];
+      const impressions = arbre.map((f) => {
+        const m = f.path.match(/^impressions\/([a-z0-9-]+)\/(\d{8}-\d{6}(?:-\d{3})?)_(.+)\.pdf$/);
+        return m && { path: f.path, sha: f.sha, enfant: m[1], id: m[2], nom: m[3],
+          ts: new Date(+m[2].slice(0, 4), +m[2].slice(4, 6) - 1, +m[2].slice(6, 8), +m[2].slice(9, 11), +m[2].slice(11, 13)).getTime() };
+      }).filter(Boolean).sort((a, b) => b.ts - a.ts);
       const json = async (s, nom) => {
         if (!s.fichiers[nom]) return null;
         try { return JSON.parse(await gh.lireSha(`${s.dir}/${nom}`, s.fichiers[nom]) || "null"); } catch { return null; }
@@ -1202,7 +1297,7 @@ const Parent = {
         }));
       }
       seances.sort((a, b) => (a.id < b.id ? 1 : -1));
-      this.donnees = { chargeLe: Date.now(), seances };
+      this.donnees = { chargeLe: Date.now(), seances, impressions };
       return this.donnees;
     })();
     try { return await this.chargement; } finally { this.chargement = null; }
@@ -1328,14 +1423,18 @@ async function ecranParent(app, force = false) {
   }
   const locales = (await DB.all()).filter((s) => !["termine", "photos"].includes(s.statut));
   await avecDonnees(app, { html: "Suivi des enfants", opts: { retour: null, bleue: true,
-    actions: `<button class="icone" id="actualiser" aria-label="Actualiser">⟳</button><button class="icone" id="reglages" aria-label="Réglages">⚙️</button>` } }, force, ({ seances, chargeLe }) => {
+    actions: `<button class="icone" id="actualiser" aria-label="Actualiser">⟳</button><button class="icone" id="reglages" aria-label="Réglages">⚙️</button>` } }, force, ({ seances, chargeLe, impressions = [] }) => {
     const enfants = Parent.enfants(seances);
+    const prenomDe = (sl) => (enfants.find((e) => e.slug === sl) || {}).prenom || sl;
     const semaine = Date.now() - 7 * 864e5;
     $("main", app).innerHTML = `
       <button class="btn large" id="nouvelle">➕ Nouvelle séance</button>
       ${locales.length ? `<h2>En cours sur ce téléphone</h2>${locales.map((s) => `<div class="ligne-seance" data-local="${s.id}">
         <span style="font-size:24px">${emoji(s.matiere)}</span><div class="t"><b>${esc(s.prenom || "")} · ${esc(s.matiere)}</b>
         <span class="petit">${s.statut === "questions" ? "questions en attente" : s.statut === "erreur" ? "⚠️ erreur" : "en cours"}</span></div></div>`).join("")}` : ""}
+      ${impressions.length ? `<h2>🖨️ À imprimer (${impressions.length})</h2>${impressions.map((x, i) => `<div class="ligne-seance a-imprimer" data-imp="${i}">
+        <span style="font-size:24px">📄</span><div class="t"><b>${esc(prenomDe(x.enfant))} · ${esc(x.nom.split("_").slice(0, 2).join(" – ").replace(/-/g, " "))}</b>
+        <span class="petit">${esc((x.nom.split("_")[4] || "document").replace(/-/g, " "))} · envoyé ${dateFr(x.ts, true)}</span></div></div>`).join("")}` : ""}
       <h2>Enfants</h2>
       ${enfants.length ? enfants.map((e) => {
         const ls = seances.filter((s) => s.enfant === e.slug);
@@ -1361,9 +1460,46 @@ async function ecranParent(app, force = false) {
     $("#nouvelle").onclick = () => Ecran.aller("#/matieres");
     $$("[data-enfant]").forEach((c) => (c.onclick = () => Ecran.aller(`#/enfant/${encodeURIComponent(c.dataset.enfant)}`)));
     $$("[data-local]").forEach((c) => (c.onclick = () => Ecran.aller(`#/seance/${c.dataset.local}`)));
+    $$("[data-imp]").forEach((c) => (c.onclick = () => ouvrirImpression(impressions[+c.dataset.imp], prenomDe, () => ecranParent(app, true))));
   });
   $("#actualiser").onclick = () => ecranParent(app, true);
   $("#reglages").onclick = () => Ecran.aller("#/reglages");
+}
+
+/** Un PDF envoyé par un enfant : l'ouvrir, l'imprimer (feuille de partage iOS › Imprimer), puis le retirer de la liste. */
+function ouvrirImpression(x, prenomDe, apres) {
+  const nomPdf = x.path.split("/").pop().replace(/^\d{8}-\d{6}(-\d{3})?_/, "");
+  let blob = null;
+  const recuperer = async () => blob || (blob = await new GitHub(Reglages.get()).lireBlob(x.path, "application/pdf"));
+  modal(`<h3>📄 ${esc(prenomDe(x.enfant))}</h3><p class="petit">${esc(nomPdf)}<br>Envoyé ${dateFr(x.ts, true)}</p>
+    <div class="actions" style="flex-direction:column;align-items:stretch">
+      <button class="btn" id="imp-partager">🖨️ Imprimer / partager le PDF</button>
+      <button class="btn sec" id="imp-ouvrir">Ouvrir le PDF</button>
+      <button class="btn sec" id="imp-fait">✓ C'est imprimé : retirer de la liste</button>
+      <button class="btn sec" id="annuler">Fermer</button></div><p class="msg" id="imp-msg"></p>`, (m, fermer) => {
+    const msg = (t, err) => { const e = $("#imp-msg", m); e.textContent = t; e.className = "msg" + (err ? " erreur-txt" : ""); };
+    $("#annuler", m).onclick = fermer;
+    $("#imp-partager", m).onclick = async () => {
+      try {
+        msg("Téléchargement…"); const b = await recuperer(); if (!b) return msg("Ce PDF n'existe plus.", true);
+        const f = new File([b], nomPdf, { type: "application/pdf" });
+        if (navigator.canShare && navigator.canShare({ files: [f] })) { msg(""); await navigator.share({ files: [f], title: nomPdf }).catch(() => {}); }
+        else { msg(""); const a = document.createElement("a"); a.href = URL.createObjectURL(f); a.download = nomPdf; a.click(); }
+      } catch (e) { msg(e.message, true); }
+    };
+    $("#imp-ouvrir", m).onclick = async () => {
+      const w = window.open("", "_blank"); // ouverte tout de suite, sinon iOS bloque la fenêtre
+      try {
+        msg("Téléchargement…"); const b = await recuperer(); if (!b) { w && w.close(); return msg("Ce PDF n'existe plus.", true); }
+        const u = URL.createObjectURL(b); msg("");
+        if (w) w.location.href = u; else location.href = u;
+      } catch (e) { w && w.close(); msg(e.message, true); }
+    };
+    $("#imp-fait", m).onclick = async () => {
+      try { msg("Suppression…"); await new GitHub(Reglages.get()).supprimer(x.path, `imprimé ${x.path}`); fermer(); apres(); }
+      catch (e) { msg(e.message, true); }
+    };
+  });
 }
 
 // ---------- Fiche d'un enfant
