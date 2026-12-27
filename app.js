@@ -1166,7 +1166,7 @@ async function ecranReglages(app) {
       Ne l'envoie que par un moyen sûr et efface le message ensuite.</p>
     <button class="btn sec" id="lien">Copier le lien de configuration</button><p class="msg" id="msg-lien"></p>
     <hr><button class="btn large" id="enregistrer">Enregistrer</button>
-    <p class="petit" style="text-align:center">Version web 1.4</p></main>`;
+    <p class="petit" style="text-align:center">Version web 1.4.1</p></main>`;
   brancherRetour(app);
   let niveau = r.niveau;
   const majDossier = () => ($("#dossier").textContent = `Dossier dans le dépôt : seances/${slug($("#prenom").value)}/`);
@@ -1434,7 +1434,7 @@ async function ecranParent(app, force = false) {
         <span class="petit">${s.statut === "questions" ? "questions en attente" : s.statut === "erreur" ? "⚠️ erreur" : "en cours"}</span></div></div>`).join("")}` : ""}
       ${impressions.length ? `<h2>🖨️ À imprimer (${impressions.length})</h2>${impressions.map((x, i) => `<div class="ligne-seance a-imprimer" data-imp="${i}">
         <span style="font-size:24px">📄</span><div class="t"><b>${esc(prenomDe(x.enfant))} · ${esc(x.nom.split("_").slice(0, 2).join(" – ").replace(/-/g, " "))}</b>
-        <span class="petit">${esc((x.nom.split("_")[4] || "document").replace(/-/g, " "))} · envoyé ${dateFr(x.ts, true)}</span></div></div>`).join("")}` : ""}
+        <span class="petit">${esc((x.nom.split("_")[4] || "document").replace(/-/g, " "))} · envoyé ${dateFr(x.ts, true)}</span></div></div>`).join("")}` : `<h2>🖨️ À imprimer</h2><p class="petit">Rien à imprimer. Quand un enfant touche 🖨️ › « Envoyer à imprimer à papa », le PDF arrive ici.</p>`}
       <h2>Enfants</h2>
       ${enfants.length ? enfants.map((e) => {
         const ls = seances.filter((s) => s.enfant === e.slug);
