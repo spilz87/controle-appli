@@ -1076,7 +1076,7 @@ async function ecranReglages(app) {
       Ne l'envoie que par un moyen sûr et efface le message ensuite.</p>
     <button class="btn sec" id="lien">Copier le lien de configuration</button><p class="msg" id="msg-lien"></p>
     <hr><button class="btn large" id="enregistrer">Enregistrer</button>
-    <p class="petit" style="text-align:center">Version web 1.2</p></main>`;
+    <p class="petit" style="text-align:center">Version web 1.3</p></main>`;
   brancherRetour(app);
   let niveau = r.niveau;
   const majDossier = () => ($("#dossier").textContent = `Dossier dans le dépôt : seances/${slug($("#prenom").value)}/`);
@@ -1223,11 +1223,37 @@ const Parent = {
   },
   /** Tous les résultats d'une séance, dans l'ordre (pour voir la progression d'un test à l'autre). */
   resultats(s) {
-    const l = (s.essais || []).filter((e) => e.resultat).map((e) => ({ r: e.resultat,
-      nom: e.demande && e.demande.type === "interro" ? "Interro en classe" : `Test ${e.n}`, detail: e.demande && e.demande.mode === "papier" ? "sur papier" : "dans l'appli" }));
-    if (!l.length && s.resultat) l.push({ r: s.resultat, nom: "Test 1", detail: "" });
+    const l = (s.essais || []).filter((e) => e.resultat).map((e) => ({ r: e.resultat, n: e.n, court: e.demande && e.demande.type === "interro" ? "Interro" : `T${e.n}`,
+      nom: e.demande && e.demande.type === "interro" ? "Interro en classe" : `Test ${e.n}`, detail: e.demande && e.demande.mode === "papier" ? "sur papier" : "dans l'appli",
+      date: Parent.dateEssai(e) }));
+    if (!l.length && s.resultat) l.push({ r: s.resultat, n: 1, court: "T1", nom: "Test 1", detail: "", date: Parent.dateEssai({ resultat: s.resultat }) });
     if (s.autoeval) l.push({ r: s.autoeval, nom: "Auto-évaluation", detail: "" });
     return l;
+  },
+
+  /** Date d'un test : celle du résultat, sinon celle de l'envoi. */
+  dateEssai(e) {
+    const d = (e.resultat && e.resultat.date) || (e.demande && e.demande.envoyee_le) || "";
+    const t = Date.parse(String(d).slice(0, 10) + "T12:00:00"); return isFinite(t) ? t : null;
+  },
+  /** Tests corrigés par Claude (sans l'auto-évaluation). */
+  tests(s) { return this.resultats(s).filter((x) => x.r.source === "claude" || x.nom.startsWith("Test") || x.nom.startsWith("Interro")); },
+  /** « 3 tests : 15/20 → 6/10 → 6/10 » */
+  progression(s) {
+    const t = this.tests(s); if (!t.length) return "";
+    return `${t.length} test${t.length > 1 ? "s" : ""} : ${t.map((x) => esc(x.r.note || "?")).join(" → ")}`;
+  },
+  /** Grille notion × test : l'état de chaque notion à chaque test, pour voir la progression. */
+  grille(s, onglet) {
+    const t = this.tests(s); if (!t.length) return "";
+    const notions = []; for (const x of t) for (const n of x.r.notions || []) if (!notions.some((m) => m.toLowerCase() === String(n.notion).toLowerCase())) notions.push(String(n.notion));
+    const cell = (x, nom) => { const n = (x.r.notions || []).find((m) => String(m.notion).toLowerCase() === nom.toLowerCase());
+      return n ? `<span class="pastille ${n.etat}" title="${esc(n.commentaire || "")}">${{ acquis: "✓", fragile: "~", a_revoir: "✗" }[n.etat] || "?"}</span>` : `<span class="petit">–</span>`; };
+    return `<div class="tableau grille"><table><thead><tr><th></th>${t.map((x) => `<th><button class="lien-test" data-corr="${onglet ? `corr${x.n}` : ""}">${x.court}</button></th>`).join("")}</tr></thead><tbody>
+      <tr><td class="petit">Date</td>${t.map((x) => `<td class="petit">${x.date ? new Date(x.date).toLocaleDateString("fr-FR", { day: "numeric", month: "short" }) : "–"}</td>`).join("")}</tr>
+      <tr><td><b>Note</b></td>${t.map((x) => `<td><span class="badge note">${esc(x.r.note || "?")}</span></td>`).join("")}</tr>
+      ${notions.map((nom) => `<tr><td>${esc(nom)}</td>${t.map((x) => `<td>${cell(x, nom)}</td>`).join("")}</tr>`).join("")}
+      </tbody></table></div><p class="petit">✓ acquis · ~ fragile · ✗ à revoir. Touche un test pour voir sa correction.</p>`;
   },
 
   note20(res) {
@@ -1326,6 +1352,8 @@ async function ecranParent(app, force = false) {
             <div class="tuile ${arv.length ? "alerte-t" : ""}"><b>${arv.length}</b><span>points à revoir</span></div>
             <div class="tuile ${rev.length ? "alerte-t" : ""}"><b>${rev.length}</b><span>révisions dues</span></div>
           </div>
+          ${(() => { const nt = ls.reduce((a, s) => a + Parent.tests(s).length, 0), ns = ls.filter((s) => Parent.tests(s).length).length;
+            return nt ? `<p class="petit" style="margin:8px 0 0">${nt} test${nt > 1 ? "s" : ""} corrigé${nt > 1 ? "s" : ""} sur ${ns} leçon${ns > 1 ? "s" : ""}${der && Parent.tests(der).length ? ` · dernière leçon : ${Parent.tests(der).map((x) => esc(x.r.note || "?")).join(" → ")}` : ""}</p>` : ""; })()}
           <p class="petit" style="margin:8px 0 0">${der ? `Dernière séance : ${jourCourt(der.ts)} · ${esc(der.matiere)}${der.theme ? " – " + esc(der.theme) : ""}` : "Aucune séance pour l'instant."}</p>
         </div>`;
       }).join("") : `<p class="petit">Aucun enfant : ajoute-les dans les réglages.</p>`}
@@ -1363,10 +1391,10 @@ async function ecranEnfant(app, slugEnfant, force = false) {
       ${rev.length ? rev.map((x) => `<div class="ligne-seance ${x.jours < 0 ? "retard" : ""}" data-s="${esc(x.s.id)}"><span style="font-size:22px">${emoji(x.s.matiere)}</span>
           <div class="t"><b>${esc(x.s.matiere)}${x.s.theme ? " – " + esc(x.s.theme) : ""}</b><span class="petit">${jourCourt(x.t)} · ${quand(x.jours)}</span></div></div>`).join("")
         : `<p class="petit">Aucune révision prévue dans les 14 prochains jours.</p>`}
-      <h2>Résultats</h2>
+      <h2>Résultats${avecRes.length ? ` (${ls.reduce((a, s) => a + Parent.tests(s).length, 0)} tests)` : ""}</h2>
       ${avecRes.length ? `<div class="tableau"><table><thead><tr><th>Date</th><th>Leçon et test</th><th>Résultat</th></tr></thead><tbody>
-        ${avecRes.map((s) => Parent.resultats(s).map((x, i) => `<tr data-s="${esc(s.id)}"><td>${i === 0 ? jourCourt(s.ts) : ""}</td>
-          <td>${i === 0 ? `${emoji(s.matiere)} ${esc(s.theme || s.matiere)}` : ""}<div class="petit">${esc(x.nom)}${x.detail ? " · " + x.detail : ""}</div></td>
+        ${avecRes.map((s) => Parent.resultats(s).map((x, i) => `<tr data-s="${esc(s.id)}"><td>${x.date ? jourCourt(x.date) : i === 0 ? jourCourt(s.ts) : ""}</td>
+          <td>${i === 0 ? `${emoji(s.matiere)} <b>${esc(s.theme || s.matiere)}</b>` : ""}<div class="petit">${esc(x.nom)}${x.detail ? " · " + x.detail : ""}</div></td>
           <td>${badgesResultat(x.r)}</td></tr>`).join("")).join("")}</tbody></table></div>`
         : `<p class="petit">Pas encore de résultat : après les exercices, ${esc(e.prenom)} peut faire « Mon résultat » ou « Faire corriger par Claude ».</p>`}
       <h2>Cours travaillés (${ls.length})</h2>
@@ -1374,6 +1402,7 @@ async function ecranEnfant(app, slugEnfant, force = false) {
       ${ls.map((s) => `<div class="ligne-seance" data-s="${esc(s.id)}"><span style="font-size:24px">${emoji(s.matiere)}</span>
         <div class="t"><b>${esc(s.matiere)}${s.theme ? " – " + esc(s.theme) : ""}</b>
         <span class="petit">${jourCourt(s.ts)}${etatSeance[s.etat] ? " · " + etatSeance[s.etat] : ""}${s.correctionEnCours ? " · correction en cours" : ""}</span>
+        ${Parent.progression(s) ? `<span class="petit"><b>${Parent.progression(s)}</b></span>` : ""}
         ${badgesResultat(Parent.resultat(s))}</div></div>`).join("") || `<p class="petit">Aucune séance.</p>`}`;
     $$("[data-s]", app).forEach((c) => (c.onclick = () => Ecran.aller(`#/distant/${encodeURIComponent(slugEnfant)}/${c.dataset.s}/0`)));
 
@@ -1407,13 +1436,16 @@ async function ecranDistant(app, slugEnfant, id, onglet) {
     + (dispo.length ? `<nav class="onglets">${dispo.map((d) => `<button class="${d === dOnglet ? "actif" : ""}" data-c="${d.cle}">${d.nom}</button>`).join("")}</nav>` : "")
     + `<main><div class="carte pas-imprime"><b>${esc(s.prenom || slugEnfant)}</b> · ${jourCourt(s.ts)} · ${esc(s.niveau)}
         ${s.resume && s.resume.notions ? `<div class="petit" style="margin-top:6px">Notions : ${s.resume.notions.map(esc).join(" · ")}</div>` : ""}
-        ${Parent.resultats(s).map((x) => `<div style="margin-top:6px"><span class="petit">${esc(x.nom)} :</span> ${badgesResultat(x.r)}</div>`).join("")}
+        ${Parent.tests(s).length ? `<h3 style="margin:12px 0 6px">${Parent.tests(s).length > 1 ? `${Parent.tests(s).length} tests passés` : "1 test passé"}</h3>${Parent.grille(s, true)}` : ""}
+        ${s.autoeval ? `<div style="margin-top:6px"><span class="petit">Auto-évaluation :</span> ${badgesResultat(s.autoeval)}</div>` : ""}
         ${s.etat !== "termine" ? `<p class="petit">Séance ${etatSeance[s.etat] || s.etat} : les documents ne sont pas encore prêts.</p>` : ""}</div>
       <div id="contenu"></div></main>`;
   brancherRetour(app);
   $$(".onglets button").forEach((b) => (b.onclick = () => Ecran.aller(`#/distant/${encodeURIComponent(slugEnfant)}/${id}/${b.dataset.c}`, true)));
   $(".onglets .actif")?.scrollIntoView({ inline: "center", block: "nearest" });
   $("#pdf")?.addEventListener("click", () => window.print());
+  $$(".lien-test", app).forEach((b) => b.dataset.corr && dispo.some((x) => x.cle === b.dataset.corr)
+    && (b.onclick = () => Ecran.aller(`#/distant/${encodeURIComponent(slugEnfant)}/${id}/${b.dataset.corr}`, true)));
   const d = dOnglet; if (!d) return;
   $("#contenu").innerHTML = `<p class="petit">Chargement…</p>`;
   try {

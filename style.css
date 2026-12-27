@@ -142,3 +142,14 @@ textarea.reponse:focus { outline: none; border-color: var(--bleu); background: #
 .roue.petite { width: 32px; height: 32px; border-width: 4px; margin: 0; flex: none; }
 .etapes { margin: 8px 0 12px; padding-left: 20px; }
 .etapes li { margin-bottom: 4px; }
+
+/* 1.3 : grille de progression notion × test */
+.grille table { font-size: 13px; }
+.grille th, .grille td { text-align: center; padding: 6px; }
+.grille td:first-child, .grille th:first-child { text-align: left; }
+.lien-test { background: var(--bleu-clair); color: var(--bleu); border: 0; border-radius: 8px; padding: 3px 8px; font-weight: 700; font-size: 13px; }
+.pastille { display: inline-block; width: 24px; height: 24px; line-height: 24px; border-radius: 50%; font-weight: 700; font-size: 13px; }
+.pastille.acquis { background: #dcfce7; color: #166534; }
+.pastille.fragile { background: var(--ambre-clair); color: #92400e; }
+.pastille.a_revoir { background: #fee2e2; color: #991b1b; }
+.grille td.petit { white-space: nowrap; }
