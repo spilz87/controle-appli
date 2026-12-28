@@ -71,14 +71,39 @@ const Reglages = {
   defaut: { reponse: "choix", profil: "enfant", prenom: "", niveau: "6e", enfants: [], repo: "", branche: "main", ghToken: "", mode: "issue",
     fireUrl: "", fireToken: "", delai: 20, pin: "" },
   parent(r = this.get()) { return r.profil === "parent"; },
-  /** Enfants connus : ceux déclarés en mode parent, sinon l'élève de cet appareil. */
+  /** Enfants connus : ceux déclarés en mode parent ; sinon l'élève de cet appareil, puis ses frères et sœurs
+   *  trouvés dans le dépôt (pour travailler sur le téléphone d'un autre, sans rien régler). */
   enfants(r = this.get()) {
     const l = (r.enfants || []).filter((e) => e.prenom && e.prenom.trim());
-    return r.profil === "parent" && l.length ? l : [{ prenom: r.prenom, niveau: r.niveau }];
+    if (r.profil === "parent" && l.length) return l;
+    const moi = { prenom: r.prenom, niveau: r.niveau };
+    return [moi, ...Freres.get().filter((e) => slug(e.prenom) !== slug(r.prenom || ""))];
   },
   get() { try { return { ...this.defaut, ...JSON.parse(localStorage.getItem("cc.reglages") || "{}") }; } catch { return { ...this.defaut }; } },
   set(r) { localStorage.setItem("cc.reglages", JSON.stringify(r)); },
   ok(r = this.get()) { return !!(r.repo && r.ghToken && (r.mode === "issue" || (r.fireUrl && r.fireToken))); },
+};
+/** Les autres enfants qui utilisent le même dépôt, déduits de leurs séances (dernier demande.json de chacun). */
+const Freres = {
+  get() { try { return JSON.parse(localStorage.getItem("cc.freres") || "[]"); } catch { return []; } },
+  async actualiser(r = Reglages.get()) {
+    if (Reglages.parent(r) || !Reglages.ok(r)) return false;
+    const gh = new GitHub(r); const arbre = await gh.arbre();
+    const dernier = new Map();
+    for (const f of arbre) {
+      const m = f.path.match(/^seances\/([a-z0-9-]{1,30})\/(\d{8}-\d{6}(?:-\d{3})?)\/demande\.json$/);
+      if (m && m[1] !== "test" && (!dernier.has(m[1]) || dernier.get(m[1]).id < m[2])) dernier.set(m[1], { id: m[2], f });
+    }
+    const l = [];
+    for (const [sl, { f }] of dernier) {
+      if (sl === slug(r.prenom || "")) continue;
+      try { const d = JSON.parse(await gh.lireSha(f.path, f.sha)); if (d && d.prenom && NIVEAUX.includes(d.niveau)) l.push({ prenom: String(d.prenom).slice(0, 30), niveau: d.niveau }); }
+      catch { /* séance illisible : ignorée */ }
+    }
+    l.sort((a, b) => a.prenom.localeCompare(b.prenom, "fr"));
+    const avant = localStorage.getItem("cc.freres") || "[]", apres = JSON.stringify(l);
+    localStorage.setItem("cc.freres", apres); return avant !== apres;
+  },
 };
 const masque = (v) => (v ? (v.length > 12 ? v.slice(0, 8) + "••••••••" + v.slice(-4) : "••••••••") : "");
 
@@ -650,16 +675,19 @@ function brancherRetour(root) {
 async function ecranAccueil(app, depuisParent = false) {
   const r = Reglages.get(); const seances = await DB.all();
   const parent = Reglages.parent(r);
+  const plusieurs = Reglages.enfants(r).length > 1;
+  if (!parent && !Ecran.freresVus) { Ecran.freresVus = true; Freres.actualiser(r).then((change) => change && location.hash.replace(/^#\/?$/, "") === "" && Ecran.afficher()).catch(() => {}); }
   const etat = { termine: "", erreur: "⚠️ erreur", photos: "photos non envoyées", questions: "questions en attente" };
   app.innerHTML = barre(parent ? "Nouvelle séance" : "Contrôle des connaissances", { retour: parent ? "#/parent" : null, bleue: !parent,
     actions: `<button class="icone" id="reglages" aria-label="Réglages">⚙️</button>` }) + `<main>
     ${Reglages.ok(r) ? "" : `<div class="alerte" id="config">⚠️ Demande à un parent de terminer les réglages (dépôt GitHub) avant de commencer.</div>`}
-    <h2>Choisis la matière${parent ? "" : ` (${esc(r.niveau)})`}</h2>
+    ${!parent && plusieurs ? `<p class="petit" style="margin:4px 0 -4px">Un frère ou une sœur peut aussi travailler sur ce téléphone : touche une matière, puis choisis qui travaille.</p>` : ""}
+    <h2>Choisis la matière${parent || plusieurs ? "" : ` (${esc(r.niveau)})`}</h2>
     <div class="grille">${MATIERES.map(([n, e]) => `<button class="matiere" data-m="${esc(n)}"><span class="emoji">${e}</span><span class="nom">${esc(n)}</span></button>`).join("")}</div>
     ${seances.length ? `<h2>Séances précédentes</h2>` + seances.map((s) => `
       <div class="ligne-seance" data-id="${s.id}"><span style="font-size:24px">${emoji(s.matiere)}</span>
         <div class="t"><b>${esc([s.matiere, s.theme || s.themeSaisi].filter(Boolean).join(" – "))}</b>
-        <span class="petit">${dateFr(s.creeLe, true)} · ${parent && s.prenom ? esc(s.prenom) + " · " : ""}${esc(s.niveau)}${etat[s.statut] === undefined ? " · en cours" : etat[s.statut] ? " · " + etat[s.statut] : ""}</span></div>
+        <span class="petit">${dateFr(s.creeLe, true)} · ${(parent || plusieurs) && s.prenom ? "<b>" + esc(s.prenom) + "</b> · " : ""}${esc(s.niveau)}${etat[s.statut] === undefined ? " · en cours" : etat[s.statut] ? " · " + etat[s.statut] : ""}</span></div>
         <button class="icone" data-suppr="${s.id}" aria-label="Supprimer">🗑️</button></div>`).join("") : ""}
   </main>`;
   brancherRetour(app);
@@ -673,7 +701,7 @@ async function ecranAccueil(app, depuisParent = false) {
   $$(".matiere").forEach((b) => (b.onclick = () => {
     const enfants = Reglages.enfants(r);
     if (enfants.length < 2) return creer(b.dataset.m, enfants[0]);
-    modal(`<h3>Pour qui ?</h3><p class="petit">${esc(b.dataset.m)}</p><div class="puces">${enfants.map((e, i) =>
+    modal(`<h3>${parent ? "Pour qui ?" : "Qui travaille ?"}</h3><p class="petit">${esc(b.dataset.m)}</p><div class="puces">${enfants.map((e, i) =>
       `<button class="puce" data-i="${i}">${esc(e.prenom)} (${esc(e.niveau)})</button>`).join("")}</div>
       <div class="actions"><button class="btn sec" id="annuler">Annuler</button></div>`, (m, fermer) => {
       $("#annuler", m).onclick = fermer;
@@ -1166,7 +1194,7 @@ async function ecranReglages(app) {
       Ne l'envoie que par un moyen sûr et efface le message ensuite.</p>
     <button class="btn sec" id="lien">Copier le lien de configuration</button><p class="msg" id="msg-lien"></p>
     <hr><button class="btn large" id="enregistrer">Enregistrer</button>
-    <p class="petit" style="text-align:center">Version web 1.4.1</p></main>`;
+    <p class="petit" style="text-align:center">Version web 1.5</p></main>`;
   brancherRetour(app);
   let niveau = r.niveau;
   const majDossier = () => ($("#dossier").textContent = `Dossier dans le dépôt : seances/${slug($("#prenom").value)}/`);
