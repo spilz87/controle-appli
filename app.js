@@ -6,7 +6,7 @@
 // ====================================================================== Constantes
 const MATIERES = [
   ["Français", "📖"], ["Mathématiques", "📐"], ["Histoire-Géographie", "🌍"], ["EMC", "⚖️"],
-  ["Anglais", "🇬🇧"], ["Espagnol", "🇪🇸"], ["Allemand", "🇩🇪"], ["SVT", "🌱"],
+  ["Anglais", "🇬🇧"], ["Espagnol", "🇪🇸"], ["Italien", "🇮🇹"], ["SVT", "🌱"],
   ["Physique-Chimie", "⚗️"], ["Sciences et technologie", "🔬"], ["Technologie", "⚙️"],
   ["Arts plastiques", "🎨"], ["Éducation musicale", "🎵"], ["EPS", "🏃"],
 ];
@@ -1194,7 +1194,7 @@ async function ecranReglages(app) {
       Ne l'envoie que par un moyen sûr et efface le message ensuite.</p>
     <button class="btn sec" id="lien">Copier le lien de configuration</button><p class="msg" id="msg-lien"></p>
     <hr><button class="btn large" id="enregistrer">Enregistrer</button>
-    <p class="petit" style="text-align:center">Version web 1.5</p></main>`;
+    <p class="petit" style="text-align:center">Version web 1.5.1</p></main>`;
   brancherRetour(app);
   let niveau = r.niveau;
   const majDossier = () => ($("#dossier").textContent = `Dossier dans le dépôt : seances/${slug($("#prenom").value)}/`);
